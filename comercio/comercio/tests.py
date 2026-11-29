@@ -77,3 +77,79 @@ class IntentoTests(APITestCase):
         
         self.assertNotEqual(orden1.id, orden2.id)
         self.assertEqual(Order.objects.count(), 2)
+
+class PermisosOrdenesAPITests(APITestCase):
+    """Pruebas de SCRUM-32 sobre los endpoints reales de Comercio."""
+
+    url = '/api/ordenes/'
+
+    def _respuesta_gestion(self, rol='CLIENTE', estado='ACTIVO', valido=True, usuario_id=10):
+        from unittest.mock import MagicMock
+        response = MagicMock()
+        response.status_code = 200
+        response.json.return_value = {
+            'valido': valido,
+            'usuario': {'id': usuario_id, 'rol': rol, 'estado': estado},
+        }
+        return response
+
+    @patch('comercio.autenticacion.requests.get')
+    def test_administrador_activo_no_puede_crear_orden(self, mock_get):
+        mock_get.return_value = self._respuesta_gestion(rol='ADMIN')
+        response = self.client.post(
+            self.url,
+            {'checkout_id': 'scrum32-admin', 'items': [{'producto_id': 1, 'quantity': 1}]},
+            format='json',
+            HTTP_AUTHORIZATION='Token admin-activo',
+        )
+        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertEqual(Order.objects.count(), 0)
+
+    @patch('comercio.autenticacion.requests.get')
+    def test_usuario_bloqueado_con_token_anterior_no_puede_crear_orden(self, mock_get):
+        mock_get.return_value = self._respuesta_gestion(estado='BLOQUEADO')
+        response = self.client.post(
+            self.url,
+            {'checkout_id': 'scrum32-bloqueado', 'items': [{'producto_id': 1, 'quantity': 1}]},
+            format='json',
+            HTTP_AUTHORIZATION='Token anterior-del-usuario-bloqueado',
+        )
+        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertEqual(Order.objects.count(), 0)
+
+    def test_sin_token_no_crea_orden(self):
+        response = self.client.post(
+            self.url,
+            {'checkout_id': 'scrum32-sin-token', 'items': [{'producto_id': 1, 'quantity': 1}]},
+            format='json',
+        )
+        self.assertIn(response.status_code, [
+            status.HTTP_401_UNAUTHORIZED,
+            status.HTTP_403_FORBIDDEN
+        ])
+        self.assertEqual(Order.objects.count(), 0)
+
+    @patch('comercio.autenticacion.requests.get')
+    def test_token_invalido_no_crea_orden(self, mock_get):
+        mock_get.return_value.status_code = 401
+        response = self.client.post(
+            self.url,
+            {'checkout_id': 'scrum32-token-invalido', 'items': [{'producto_id': 1, 'quantity': 1}]},
+            format='json',
+            HTTP_AUTHORIZATION='Token invalido',
+        )
+        self.assertIn(response.status_code, [
+            status.HTTP_401_UNAUTHORIZED,
+            status.HTTP_403_FORBIDDEN
+        ])
+        self.assertEqual(Order.objects.count(), 0)
+
+    @patch('comercio.autenticacion.requests.get')
+    def test_cliente_no_puede_consultar_orden_ajena(self, mock_get):
+        mock_get.return_value = self._respuesta_gestion(usuario_id=10)
+        orden = Order.objects.create(cliente_id=99, checkout_id='scrum32-orden-ajena')
+        response = self.client.get(
+            f'/api/ordenes/{orden.pk}/',
+            HTTP_AUTHORIZATION='Token cliente-10',
+        )
+        self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)

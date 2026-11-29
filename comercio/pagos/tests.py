@@ -125,6 +125,8 @@ class CrearIntentoPagoTests(TestCase):
         )
         self.assertEqual(response.status_code, 403)
 
+        self.assertEqual(IntentoPago.objects.filter(order=orden).count(), 0)
+
     # --- Caso 5: error del proveedor Transbank 502 ---
 
     @patch("pagos.views.requests.get")
@@ -209,3 +211,28 @@ class MensajeEspanolRunner(DiscoverRunner):
         print(f"OK: {result.testsRun - len(result.failures) - len(result.errors) - len(result.skipped)}")
         print("=" * 50)
         return n
+
+
+class CuentaBloqueadaPagoTests(TestCase):
+    """SCRUM-32: las cuentas bloqueadas no pueden iniciar pagos."""
+
+    def setUp(self):
+        self.client = APIClient()
+        self.return_url = "http://localhost:5173/pago/retorno"
+
+    @patch("pagos.views.requests.get")
+    def test_usuario_bloqueado_con_token_anterior_rechazado(self, mock_get):
+        mock_get.return_value = _mock_gestion(
+            cliente_id=1, rol="CLIENTE", estado="bloqueado", valido=True
+        )
+        orden = _crear_orden(cliente_id=1, checkout_id="orden-bloqueada")
+
+        response = self.client.post(
+            f"/api/ordenes/{orden.pk}/payment-attempts/",
+            {"return_url": self.return_url},
+            format="json",
+            HTTP_AUTHORIZATION="Token anterior-del-usuario-bloqueado",
+        )
+
+        self.assertEqual(response.status_code, 403)
+        self.assertEqual(IntentoPago.objects.filter(order=orden).count(), 0)
